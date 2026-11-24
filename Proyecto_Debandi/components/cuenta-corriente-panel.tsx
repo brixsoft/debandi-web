@@ -29,6 +29,14 @@ interface Renglon {
   credito: number | null
   saldo: number
   es_detalle: boolean
+  // renglón de un recibo que nombra una nota aplicada (» N.CR X ...): cpb_codi de esa nota
+  ref_cpb_codi?: number | null
+}
+
+// Comprobante que se abre al tocar un renglón: la nota aplicada si es un renglón de detalle
+// de recibo que la nombra; si no, el comprobante del renglón
+function cpbDeRenglon(r: Renglon) {
+  return r.es_detalle && r.ref_cpb_codi ? r.ref_cpb_codi : r.cpb_codi
 }
 
 interface Extracto {
@@ -303,15 +311,15 @@ export default function CuentaCorrientePanel({
                     {extracto.renglones.map((r, i) => (
                       <li
                         key={i}
-                        onClick={() => seleccionar(r.cpb_codi)}
+                        onClick={() => seleccionar(cpbDeRenglon(r))}
                         className={cn(
                           "px-3 py-2 cursor-pointer active:bg-primary/10",
                           r.es_detalle && "pl-6",
-                          seleccionado === r.cpb_codi && "bg-primary/10"
+                          seleccionado === cpbDeRenglon(r) && "bg-primary/10"
                         )}
                       >
                         <div className="flex justify-between gap-2">
-                          <span className={cn("min-w-0 break-words", r.es_detalle ? "text-muted-foreground" : "text-primary")}>
+                          <span className={cn("min-w-0 break-words", r.es_detalle && !r.ref_cpb_codi ? "text-muted-foreground" : "text-primary")}>
                             {r.es_detalle ? "» " : ""}{r.concepto}
                           </span>
                           <span className="text-xs text-muted-foreground whitespace-nowrap pt-0.5">{fmtFecha(r.fecha)}</span>
@@ -364,14 +372,14 @@ export default function CuentaCorrientePanel({
                       {extracto.renglones.map((r, i) => (
                         <tr
                           key={i}
-                          onClick={() => seleccionar(r.cpb_codi)}
+                          onClick={() => seleccionar(cpbDeRenglon(r))}
                           className={cn(
                             "border-b cursor-pointer hover:bg-primary/5",
-                            seleccionado === r.cpb_codi && "bg-primary/10 hover:bg-primary/10"
+                            seleccionado === cpbDeRenglon(r) && "bg-primary/10 hover:bg-primary/10"
                           )}
                         >
                           <td className="px-2 py-1 whitespace-nowrap">{fmtFecha(r.fecha)}</td>
-                          <td className={cn("px-2 py-1 text-primary", r.es_detalle && "pl-6 text-muted-foreground")}>
+                          <td className={cn("px-2 py-1 text-primary", r.es_detalle && "pl-6", r.es_detalle && !r.ref_cpb_codi && "text-muted-foreground")}>
                             {r.es_detalle ? "» " : ""}{r.concepto}
                           </td>
                           <td className="px-2 py-1 text-right">{fmtNum(r.debito)}</td>
@@ -434,6 +442,9 @@ function Dato({ label, children }: { label: string; children: React.ReactNode })
 
 function DetalleOperacion({ cpb, onVer, error }: { cpb: Comprobante; onVer: () => void; error: string }) {
   const esVenta = cpb.cpb_tipo === "V"
+  // Los MOV (saldo inicial, cheques rechazados...) son ajustes de cuenta corriente sin
+  // comprobante impreso en GeneXus: no se ofrece "Ver comprobante". Los recibos (C) sí se imprimen
+  const imprimible = cpb.com_codi !== "MOV"
   const numero = `${cpb.cpb_pref ?? ""} ${String(cpb.cpb_nume ?? 0).padStart(8, "0")}`.trim()
 
   return (
@@ -446,12 +457,12 @@ function DetalleOperacion({ cpb, onVer, error }: { cpb: Comprobante; onVer: () =
           </p>
           {cpb.cpb_conc && <p className="text-muted-foreground">{cpb.cpb_conc}</p>}
         </div>
-        {/* {esVenta && (
+        {imprimible && (
           <Button size="sm" variant="outline" onClick={onVer}>
             <FileText className="w-4 h-4 mr-1" />
             Ver comprobante
           </Button>
-        )} */}
+        )}
       </div>
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
 

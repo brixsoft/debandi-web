@@ -91,6 +91,27 @@ const forzarLogoutPorSesionBloqueada = (): void => {
   window.location.href = '/'
 }
 
+/** true si el navegador tiene guardada una sesión de cliente o de vendedor */
+const haySesionGuardada = (): boolean => {
+  if (typeof window === 'undefined') return false
+  return Boolean(localStorage.getItem('auth_user') || localStorage.getItem('vendedor_session'))
+}
+
+/**
+ * La sesión figura iniciada (auth_user / vendedor_session) pero ya no hay
+ * forma de conseguir un token válido (no existe, o el refresh venció / fue
+ * rechazado). Sin token, los pedidos llegarían al backend como anónimos y
+ * quedarían sin "creado por", así que se cierra la sesión en silencio (sin
+ * avisos) y vuelve al inicio, donde tiene que iniciar sesión de nuevo.
+ * El carrito no se pierde: está guardado en la base.
+ * Devuelve una promesa que nunca resuelve para que el request que la
+ * disparó no siga adelante sin token mientras la página navega a '/'.
+ */
+const forzarLogoutPorSesionVencida = (): Promise<never> => {
+  forzarLogoutPorSesionBloqueada()
+  return new Promise<never>(() => {})
+}
+
 const getRefreshToken = (): string | null => {
   if (typeof window === 'undefined') return null
   return localStorage.getItem(JWT_REFRESH_KEY)
@@ -124,13 +145,18 @@ let refreshInFlight: Promise<string | null> | null = null
  * - Si no hay sesión, devuelve null.
  * - Si el access token todavía es válido, lo devuelve tal cual.
  * - Si venció (p.ej. usuario dejó la pestaña abierta más de 1h), lo renueva
- *   con el refresh token contra /token/refresh/. Si el refresh también
- *   falló o venció, limpia la sesión y devuelve null (el request sigue sin
- *   Authorization, como un usuario anónimo).
+ *   con el refresh token contra /token/refresh/.
+ * - Si no hay token o el refresh venció / fue rechazado y el navegador tiene
+ *   una sesión guardada (cliente o vendedor), la sesión está "muerta":
+ *   se cierra y se pide iniciar sesión de nuevo (forzarLogoutPorSesionVencida).
+ * - Si falla por red o error del servidor (5xx) no se cierra la sesión:
+ *   devuelve null y el request sale sin Authorization.
  */
 const ensureValidAccessToken = async (forceRefresh = false): Promise<string | null> => {
   const token = getJWTToken()
-  if (!token) return null
+  if (!token) {
+    return haySesionGuardada() ? forzarLogoutPorSesionVencida() : null
+  }
   // forceRefresh: el backend rechazó el token (401) aunque localmente parecía
   // vigente; pasa en celulares con el reloj atrasado, donde isTokenExpired
   // nunca lo da por vencido
@@ -139,7 +165,7 @@ const ensureValidAccessToken = async (forceRefresh = false): Promise<string | nu
   const refresh = getRefreshToken()
   if (!refresh) {
     clearJWTToken()
-    return null
+    return haySesionGuardada() ? forzarLogoutPorSesionVencida() : null
   }
 
   if (!refreshInFlight) {
@@ -151,17 +177,15 @@ const ensureValidAccessToken = async (forceRefresh = false): Promise<string | nu
           body: JSON.stringify({ refresh }),
         })
 
-        if (!response.ok) {
-          clearJWTToken()
-          clearRefreshTokenValue()
-          return null
-        }
+        // 5xx: problema del servidor, no del refresh token; no cortar la sesión
+        if (response.status >= 500) return null
 
-        const data = await response.json()
-        if (!data.access) {
+        const data = response.ok ? await response.json() : null
+        if (!data?.access) {
+          // Refresh vencido o inválido (401/400): la sesión ya no se puede renovar
           clearJWTToken()
           clearRefreshTokenValue()
-          return null
+          return haySesionGuardada() ? forzarLogoutPorSesionVencida() : null
         }
 
         setJWTToken(data.access)
@@ -222,6 +246,22 @@ const parseErrorBody = async (response: Response): Promise<{ message: string; co
   } catch {
     // El cuerpo no era JSON o estaba vacío
     return { message: `Error: ${response.status}` }
+  }
+}
+
+/**
+ * Código que devuelve el backend (401) cuando un endpoint que necesita saber
+ * quién hace la request (p.ej. crear pedido) recibe un token ausente o inválido.
+ */
+const SESION_VENCIDA_CODE = 'SESION_VENCIDA'
+
+/** Lee el `code` del cuerpo de error sin consumir la respuesta original */
+const peekErrorCode = async (response: Response): Promise<string | undefined> => {
+  try {
+    const data = await response.clone().json()
+    return data?.code
+  } catch {
+    return undefined
   }
 }
 
@@ -313,12 +353,27 @@ export class ApiService {
   }
 
   static async post<T>(endpoint: string, data: any): Promise<T> {
-    const response = await fetch(buildApiUrl(getApiUrl(), endpoint), {
+    const send = async (headers: Record<string, string>) => fetch(buildApiUrl(getApiUrl(), endpoint), {
       method: 'POST',
       credentials: 'include',
-      headers: await getHeaders(),
+      headers,
       body: JSON.stringify(data),
     })
+
+    let response = await send(await getHeaders())
+
+    // SESION_VENCIDA: el backend no aceptó el token (p.ej. celular con el
+    // reloj atrasado, donde localmente parecía vigente). Se fuerza la
+    // renovación y se reintenta una vez; si tampoco hay token válido,
+    // ensureValidAccessToken cierra la sesión y pide volver a iniciarla.
+    if (response.status === 401 && (await peekErrorCode(response)) === SESION_VENCIDA_CODE) {
+      const token = await ensureValidAccessToken(true)
+      if (!token) return forzarLogoutPorSesionVencida()
+      response = await send({ 'Content-Type': 'application/json', Authorization: `Bearer ${token}` })
+      if (response.status === 401 && (await peekErrorCode(response)) === SESION_VENCIDA_CODE) {
+        return forzarLogoutPorSesionVencida()
+      }
+    }
 
     if (!response.ok) await throwForErrorResponse(response)
     return response.json()

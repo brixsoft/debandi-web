@@ -5,6 +5,15 @@ import { useRouter } from 'next/navigation'
 import { ApiService } from '@/services/api.service'
 import { buildApiUrl } from '@/lib/utils'
 
+// Filtro de pedidos web del panel vendedor: clientes con pedidos pendientes
+// y/o con algún pedido en un rango de fechas (AAAA-MM-DD).
+export interface FiltroPedidos {
+  modo: 'con' | 'sin'   // compradores / no compradores
+  pendientes?: boolean
+  desde?: string
+  hasta?: string
+}
+
 interface VendedorContextType {
   vendedor: any
   isVendedorSession: boolean
@@ -12,7 +21,7 @@ interface VendedorContextType {
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
   stopImpersonation: () => Promise<void>
-  getClientes: (search: string, page: number, estado?: string, zona?: string, localidad?: string) => Promise<any>
+  getClientes: (search: string, page: number, estado?: string, zona?: string, localidad?: string, pedidos?: FiltroPedidos) => Promise<any>
   impersonate?: (cli_codi: number) => Promise<void>
 }
 
@@ -116,7 +125,7 @@ export function VendedorProvider({ children }: { children: React.ReactNode }) {
     router.push('/vendedor/clientes')
   }
 
-  const getClientes = useCallback(async (search: string, page: number, estado?: string, zona?: string, localidad?: string) => {
+  const getClientes = useCallback(async (search: string, page: number, estado?: string, zona?: string, localidad?: string, pedidos?: FiltroPedidos) => {
     try {
       const ven_codi = vendedor?.ven_codi
 
@@ -127,8 +136,13 @@ export function VendedorProvider({ children }: { children: React.ReactNode }) {
       const estadoParam = estado ? `&cli_acti=${estado}` : ''
       const zonaParam = zona ? `&zon_codi=${zona}` : ''
       const localidadParam = localidad ? `&loc_codi=${localidad}` : ''
+      const pedidosParam =
+        (pedidos ? `&ped_modo=${pedidos.modo}` : '') +
+        (pedidos?.pendientes ? '&ped_pend=true' : '') +
+        (pedidos?.desde ? `&ped_desde=${pedidos.desde}` : '') +
+        (pedidos?.hasta ? `&ped_hasta=${pedidos.hasta}` : '')
       const data = await ApiService.get<any>(
-        `clientes/?ven_codi=${ven_codi}&search=${encodeURIComponent(search)}&page=${page}${estadoParam}${zonaParam}${localidadParam}`
+        `clientes/?ven_codi=${ven_codi}&search=${encodeURIComponent(search)}&page=${page}${estadoParam}${zonaParam}${localidadParam}${pedidosParam}`
       )
       return {
         clientes: data.results || data,

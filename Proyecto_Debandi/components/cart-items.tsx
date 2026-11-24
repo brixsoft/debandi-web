@@ -3,7 +3,7 @@
 import { Trash2, Minus, Plus } from "lucide-react"
 import { formatCurrencySpanish, applyDiscountToPrice } from "@/lib/format"
 import { useAuth } from "@/contexts/auth-context"
-import { type Product } from "@/services/product.service"
+import { type CartItem as Product } from "@/services/cart.service"
 import { useMostrarIVA, precioSegunIVA } from "@/hooks/use-mostrar-iva"
 
 interface CartItemsProps {

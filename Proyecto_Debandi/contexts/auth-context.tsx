@@ -65,6 +65,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     
     loadFromStorage()
     setLoading(false)
+
+    // Sesión guardada sin token válido (vencida hace días/semanas, o iniciada
+    // antes de que existiera el refresh token): getValidToken intenta
+    // renovarla y, si no puede, cierra la sesión y abre el login con el aviso
+    // de sesión vencida. Se chequea al entrar para que el cliente no arme el
+    // carrito / pedido con una sesión que el backend ya no reconoce.
+    if (localStorage.getItem('auth_user') || localStorage.getItem('vendedor_session')) {
+      ApiService.getValidToken().catch(() => {})
+    }
     
     // Escuchar cambios en storage (cuando se actualiza desde otra pestaña o programáticamente)
     window.addEventListener('storage', loadFromStorage)

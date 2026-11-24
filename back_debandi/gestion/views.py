@@ -22,6 +22,7 @@ from .services.cuenta_corriente_service import CuentaCorrienteService
 from .services.saldos_service import SaldosService
 from .services.ventas_service import VentasService
 from .services.comprobante_service import ComprobanteService
+from .services.recibo_service import ReciboService
 from rest_framework.permissions import BasePermission
 from .permissions import SimpleJWTAuthentication, APIKeyAuthentication, IsAuthenticatedWithJWTOrAPIKey
 from django.views.decorators.http import require_http_methods
@@ -698,6 +699,35 @@ class ClientesViewSet(BulkCreateMixin, BaseViewSet):
                     cond |= Q(cuit_digits__icontains=cuit_term)
                 queryset = queryset.filter(cond)
 
+        # Filtros de pedidos web (panel vendedor): para ver qué clientes de la
+        # cartera/zona pidieron (compradores) o no pidieron (no compradores).
+        #   ped_modo=con|sin     -> compradores / no compradores (default: con)
+        #   ped_pend=true        -> solo pedidos pendientes (ped_exp=False)
+        #   ped_desde / ped_hasta=AAAA-MM-DD -> pedidos de ese rango
+        # Las condiciones se aplican sobre el MISMO pedido (pendiente y dentro
+        # del rango). Con subconsulta (cli_codi__in) para no duplicar clientes.
+        # cli_codi__isnull=False: un NULL en la subconsulta haría que el NOT IN
+        # de "sin" no devuelva ningún cliente.
+        pedidos = Pedidos.objects.filter(cli_codi__isnull=False)
+        ped_modo = (self.request.query_params.get('ped_modo') or '').strip().lower()
+        hay_filtro_pedidos = ped_modo in ('con', 'sin')
+        ped_pend = (self.request.query_params.get('ped_pend') or '').strip().lower()
+        if ped_pend in ('true', '1'):
+            pedidos = pedidos.filter(ped_exp=False)
+            hay_filtro_pedidos = True
+        for param, lookup in (('ped_desde', 'ped_fech__gte'), ('ped_hasta', 'ped_fech__lte')):
+            valor = (self.request.query_params.get(param) or '').strip()
+            if valor:
+                try:
+                    pedidos = pedidos.filter(**{lookup: datetime.strptime(valor, '%Y-%m-%d').date()})
+                    hay_filtro_pedidos = True
+                except ValueError:
+                    pass
+        if ped_modo == 'sin':
+            queryset = queryset.exclude(cli_codi__in=pedidos.values('cli_codi'))
+        elif hay_filtro_pedidos:
+            queryset = queryset.filter(cli_codi__in=pedidos.values('cli_codi'))
+
         return queryset
 
     def list(self, request, *args, **kwargs):
@@ -1214,6 +1244,22 @@ def crear_pedido_desde_carrito(request):
         if vendedor_error:
             return vendedor_error
 
+        # Sin un JWT válido no se sabe si el pedido lo hace el cliente o un
+        # vendedor (ped_crea quedaría vacío) ni de quién es el carrito. Pasa
+        # cuando la sesión quedó abierta días/semanas y el token ya no se pudo
+        # renovar: el frontend reintenta renovándolo y, si no puede, cierra la
+        # sesión y pide volver a iniciarla.
+        ped_crea = _origen_pedido(request)
+        if ped_crea is None:
+            return Response(
+                {
+                    'success': False,
+                    'detail': 'Tu sesión venció. Volvé a iniciar sesión.',
+                    'code': 'SESION_VENCIDA'
+                },
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+
         # origen="cliente": el vendedor pide con el carrito propio del cliente
         # (no con el suyo). Manda items_esperados = lo que tiene en pantalla, para
         # no pedir algo distinto si el cliente lo modificó mientras tanto.
@@ -1275,7 +1321,7 @@ def crear_pedido_desde_carrito(request):
                 ped_hora=ahora.time(),  # ✅ .time() para TimeField (solo hora)
                 ped_fpag=ped_fpag,
                 ped_obse=ped_obse,
-                ped_crea=_origen_pedido(request),
+                ped_crea=ped_crea,
                 ped_fechCr=ahora
             )
 
@@ -1780,6 +1826,23 @@ def cuenta_corriente_extracto(request):
     def num(valor):
         return float(valor) if valor is not None else None
 
+    # Los renglones de detalle de un recibo ("N.CR X   0005   00000058") nombran la nota
+    # que aplicó: se busca para que el panel pueda abrirla (ref_cpb_codi). Una sola consulta.
+    patron = re.compile(r'^\W*(\S+ \S)\s+(\d+)\s+(\d+)\s*$')
+    claves = {}
+    for r in extracto['renglones']:
+        m = r['es_detalle'] and patron.match(r['concepto'] or '')
+        if m:
+            claves[r['concepto']] = (m.group(1), m.group(2), int(m.group(3)))
+    referencias = {}
+    if claves:
+        filtro = Q()
+        for com, pref, nume in set(claves.values()):
+            filtro |= Q(com_codi_id=com, cpb_pref=pref, cpb_nume=nume)
+        por_clave = {(c.com_codi_id, c.cpb_pref, c.cpb_nume): c.cpb_codi
+                     for c in Comprobante.objects.filter(filtro, cpb_tipo='V').only('cpb_codi', 'com_codi', 'cpb_pref', 'cpb_nume')}
+        referencias = {concepto: por_clave.get(clave) for concepto, clave in claves.items()}
+
     return JsonResponse({
         'cliente': {
             'cli_codi': cliente.cli_codi,
@@ -1801,6 +1864,7 @@ def cuenta_corriente_extracto(request):
             'credito': num(r['credito']),
             'saldo': num(r['saldo']),
             'es_detalle': r['es_detalle'],
+            'ref_cpb_codi': referencias.get(r['concepto']) if r['es_detalle'] else None,
         } for r in extracto['renglones']],
     })
 
@@ -1948,11 +2012,15 @@ def comprobante_pdf(request, cpb_codi):
     if not es_vendedor and str(token.get('user_id')) != str(cpb.cli_codi_id):
         return JsonResponse({'success': False, 'detail': 'No tiene acceso a este comprobante'}, status=403)
 
-    if cpb.cpb_tipo != 'V':
-        return JsonResponse({'success': False, 'detail': 'Por ahora solo se imprimen comprobantes de venta'}, status=400)
+    if cpb.com_codi_id == 'MOV':
+        # saldo inicial, cheques rechazados...: ajustes de cuenta corriente sin impresión en GeneXus
+        return JsonResponse({'success': False, 'detail': 'Los movimientos de cuenta corriente no tienen comprobante para imprimir'}, status=400)
 
     try:
-        pdf_file = ComprobanteService.generar_pdf(cpb)
+        if cpb.cpb_tipo == 'C':
+            pdf_file = ReciboService.generar_pdf(cpb)
+        else:
+            pdf_file = ComprobanteService.generar_pdf(cpb)
     except Exception as e:
         logger.exception('Error al generar el PDF del comprobante')
         return JsonResponse({'success': False, 'detail': f'Error al generar PDF: {e}'}, status=500)

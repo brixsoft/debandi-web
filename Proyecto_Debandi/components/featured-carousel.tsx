@@ -14,7 +14,7 @@ interface Product {
   art_codi: number
   art_nomb: string
   art_desc?: string
-  art_pnet?: number
+  art_pnet: number
   art_pfin: number
   art_stk: number
   art_carru?: boolean

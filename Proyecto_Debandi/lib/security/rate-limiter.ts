@@ -131,7 +131,9 @@ export async function createRateLimiterFromConfig(type: 'login' | 'register' | '
   try {
     const rateLimits = await ConfigService.getRateLimits()
     const limits = rateLimits[type]
-    return new RateLimiter(limits.max_attempts, limits.window_ms)
+    // 'api' trae el máximo en `requests`; 'login' y 'register' en `max_attempts`
+    const max = 'max_attempts' in limits ? limits.max_attempts : limits.requests
+    return new RateLimiter(max, limits.window_ms)
   } catch (error) {
     // Valores por defecto si la configuración no está disponible
     const defaults = {

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Table,
   TableBody,
@@ -160,8 +161,72 @@ export default function VendedorClientesPage() {
   const [impersonating, setImpersonating] = useState<number | null>(null)
   const [zonaFiltro, setZonaFiltro] = useState("")
   const [localidadFiltro, setLocalidadFiltro] = useState("")
+  // Filtro de pedidos web: qué clientes de la zona pidieron (compradores) o no
+  // pidieron (no compradores) en el rango de fechas. "Todos" = sin filtro.
+  const [pedModo, setPedModo] = useState<"todos" | "con" | "sin">("todos")
+  // Fechas aplicadas (las que filtran la lista)...
+  const [pedDesde, setPedDesde] = useState("")
+  const [pedHasta, setPedHasta] = useState("")
+  // ...y las que se están cargando en los inputs: se aplican con "Consultar"
+  // (igual que en Movimientos), así la lista no se recarga a cada cambio.
+  const [pedDesdeInput, setPedDesdeInput] = useState("")
+  const [pedHastaInput, setPedHastaInput] = useState("")
+  const fechasPedInvalidas = !!pedDesdeInput && !!pedHastaInput && pedDesdeInput > pedHastaInput
+  const [pedPend, setPedPend] = useState(false)
+  const pedidosFiltro = pedModo === "todos"
+    ? undefined
+    : {
+        modo: pedModo,
+        desde: pedDesde || undefined,
+        hasta: pedHasta || undefined,
+        pendientes: (pedModo === "con" && pedPend) || undefined,
+      }
+  // "Consultar": aplica las fechas. Si estaba en "Todos" y hay fechas, pasa a
+  // "Con Pedidos" (lo más habitual).
+  const consultarPedidos = () => {
+    if (fechasPedInvalidas) return
+    setPedDesde(pedDesdeInput)
+    setPedHasta(pedHastaInput)
+    if ((pedDesdeInput || pedHastaInput) && pedModo === "todos") setPedModo("con")
+  }
   const [zonas, setZonas] = useState<OpcionFiltro[]>([])
   const [localidades, setLocalidades] = useState<OpcionFiltro[]>([])
+
+  // Filtros persistidos en localStorage (una clave por vendedor) para que no se
+  // pierdan al salir del panel (ingresar como cliente, ir a Artículos, etc.).
+  // Hasta restaurarlos no se carga la lista, así no se consulta dos veces.
+  const filtrosKey = vendedor?.ven_codi ? `vendedor_clientes_filtros_${vendedor.ven_codi}` : null
+  const [filtrosListos, setFiltrosListos] = useState(false)
+  useEffect(() => {
+    if (!filtrosKey || filtrosListos) return
+    try {
+      const f = JSON.parse(localStorage.getItem(filtrosKey) || "null")
+      if (f && typeof f === "object") {
+        if (typeof f.search === "string") setSearch(f.search)
+        if (typeof f.estadoFiltro === "string") setEstadoFiltro(f.estadoFiltro)
+        if (typeof f.zonaFiltro === "string") setZonaFiltro(f.zonaFiltro)
+        if (typeof f.localidadFiltro === "string") setLocalidadFiltro(f.localidadFiltro)
+        if (f.pedModo === "todos" || f.pedModo === "con" || f.pedModo === "sin") setPedModo(f.pedModo)
+        if (typeof f.pedDesde === "string") { setPedDesde(f.pedDesde); setPedDesdeInput(f.pedDesde) }
+        if (typeof f.pedHasta === "string") { setPedHasta(f.pedHasta); setPedHastaInput(f.pedHasta) }
+        if (typeof f.pedPend === "boolean") setPedPend(f.pedPend)
+      }
+    } catch {
+      // localStorage no disponible o dato corrupto: se sigue con los filtros por defecto
+    }
+    setFiltrosListos(true)
+  }, [filtrosKey, filtrosListos])
+
+  useEffect(() => {
+    if (!filtrosKey || !filtrosListos) return
+    try {
+      localStorage.setItem(filtrosKey, JSON.stringify({
+        search, estadoFiltro, zonaFiltro, localidadFiltro, pedModo, pedDesde, pedHasta, pedPend,
+      }))
+    } catch {
+      // sin localStorage: los filtros simplemente no se recuerdan
+    }
+  }, [filtrosKey, filtrosListos, search, estadoFiltro, zonaFiltro, localidadFiltro, pedModo, pedDesde, pedHasta, pedPend])
 
   // Panel de cuenta corriente (extracto + detalle de operación) del cliente.
   // Lo ven todos los vendedores (no depende de ven_gere).
@@ -178,14 +243,14 @@ export default function VendedorClientesPage() {
   const limit = 20
 
   const loadClientes = useCallback(async () => {
-    if (!isVendedorSession) return
+    if (!isVendedorSession || !filtrosListos) return
 
     setLoading(true)
     setError("")
 
     try {
       const estado = estadoFiltro === "todos" ? undefined : estadoFiltro
-      const data = await getClientes(search, page, estado, zonaFiltro || undefined, localidadFiltro || undefined)
+      const data = await getClientes(search, page, estado, zonaFiltro || undefined, localidadFiltro || undefined, pedidosFiltro)
       setClientes(data.clientes)
       setTotal(data.total)
     } catch (err: any) {
@@ -193,7 +258,7 @@ export default function VendedorClientesPage() {
     } finally {
       setLoading(false)
     }
-  }, [isVendedorSession, search, page, estadoFiltro, zonaFiltro, localidadFiltro, getClientes])
+  }, [isVendedorSession, filtrosListos, search, page, estadoFiltro, zonaFiltro, localidadFiltro, pedModo, pedDesde, pedHasta, pedPend, getClientes])
 
   // Opciones de Zona/Localidad (independientes entre sí): solo las que tienen
   // clientes en la cartera.
@@ -232,7 +297,7 @@ export default function VendedorClientesPage() {
   // Reset page cuando cambia algún filtro
   useEffect(() => {
     setPage(1)
-  }, [estadoFiltro, zonaFiltro, localidadFiltro])
+  }, [estadoFiltro, zonaFiltro, localidadFiltro, pedModo, pedDesde, pedHasta, pedPend])
 
   const handleSaldosConfirm = async (fecha: string) => {
     try {
@@ -395,19 +460,95 @@ export default function VendedorClientesPage() {
                 value={localidadFiltro}
                 onChange={setLocalidadFiltro}
               />
-              {(zonaFiltro || localidadFiltro) && (
+              <span className="flex-1 min-w-0 text-[11px] leading-tight text-muted-foreground italic [text-wrap:balance]">
+                (Zona y Localidad también aplican a la impresión de Listado Gral de Ventas y Saldos por Fec. Factura)
+              </span>
+              {(zonaFiltro || localidadFiltro || pedidosFiltro || pedDesde || pedHasta || pedDesdeInput || pedHastaInput) && (
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => { setZonaFiltro(""); setLocalidadFiltro("") }}
+                  className="shrink-0"
+                  onClick={() => {
+                    setZonaFiltro(""); setLocalidadFiltro("")
+                    setPedModo("todos"); setPedDesde(""); setPedHasta(""); setPedPend(false)
+                    setPedDesdeInput(""); setPedHastaInput("")
+                  }}
                 >
                   <X className="w-4 h-4 mr-1" />
                   Limpiar filtros
                 </Button>
               )}
-              <span className="text-[11px] text-muted-foreground italic">
-                (Zona y Localidad también aplican a la impresion de Listado General de Ventas)
-              </span>
+            </div>
+            {/* Filtro de pedidos web: compradores / no compradores entre dos fechas
+                (se combina con Zona y Localidad) */}
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-sm">
+              <span className="font-medium">Pedidos:</span>
+              <div className="inline-flex rounded-md border bg-muted/40 p-0.5">
+                {([
+                  ["todos", "Todos"],
+                  ["con", "Con Pedidos"], //compradores
+                  ["sin", "Sin Pedidos"], //no compradore
+                ] as const).map(([valor, label]) => (
+                  <button
+                    key={valor}
+                    type="button"
+                    onClick={() => setPedModo(valor)}
+                    className={cn(
+                      "px-3 py-1 rounded text-sm transition-colors",
+                      pedModo === valor
+                        ? "bg-background shadow-sm font-medium text-primary"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center gap-1 ml-2">
+                Desde
+                <Input
+                  type="date"
+                  value={pedDesdeInput}
+                  max={pedHastaInput || undefined}
+                  onChange={(e) => setPedDesdeInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") consultarPedidos() }}
+                  className="w-40"
+                />
+              </label>
+              <label className="flex items-center gap-1">
+                Hasta
+                <Input
+                  type="date"
+                  value={pedHastaInput}
+                  min={pedDesdeInput || undefined}
+                  onChange={(e) => setPedHastaInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") consultarPedidos() }}
+                  className="w-40"
+                />
+              </label>
+              <Button
+                size="sm"
+                onClick={consultarPedidos}
+                disabled={loading || fechasPedInvalidas}
+                title={fechasPedInvalidas ? "Desde no puede ser mayor que Hasta" : "Aplicar las fechas"}
+              >
+                <Search className="w-4 h-4 mr-1" />
+                Consultar
+              </Button>
+              {pedModo === "con" && (
+                <label className="flex items-center gap-2 cursor-pointer ml-2">
+                  <Checkbox checked={pedPend} onCheckedChange={(v) => setPedPend(v === true)} />
+                  Solo pendientes
+                  <span className="text-muted-foreground">(pedidos todavía no procesados)</span>
+                </label>
+              )}
+              {pedModo === "sin" && (
+                <span className="ml-2 text-muted-foreground">
+                  {pedDesde || pedHasta
+                    ? "(clientes sin pedidos en el período)"
+                    : "(clientes que nunca hicieron un pedido)"}
+                </span>
+              )}
             </div>
           </CardHeader>
           <CardContent>
@@ -467,9 +608,9 @@ export default function VendedorClientesPage() {
                             Cambie el filtro de estado de cuenta
                           </p>
                         )}
-                        {(zonaFiltro || localidadFiltro) && (
+                        {(zonaFiltro || localidadFiltro || pedidosFiltro) && (
                           <p className="text-sm mt-1">
-                            Cambie el filtro de zona o localidad
+                            Cambie el filtro de zona, localidad o pedidos
                           </p>
                         )}
                       </TableCell>

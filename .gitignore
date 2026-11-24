@@ -95,3 +95,5 @@ relacion.md
 estructuraV3.md
 # backups locales de la base (no subir)
 db.sqlite3.local-backup-*
+# backups locales con fecha (ej: db.sqlite3.local-20261120-125829)
+db.sqlite3.local-*
