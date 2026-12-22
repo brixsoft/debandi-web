@@ -43,7 +43,10 @@ export default function ContactPage() {
     setLoading(true)
 
     try {
-      await ApiService.post("/contacto-enviar/", formData)
+      // Envío deshabilitado: la consulta no se manda a ningún lado (solo se simula en el front).
+      // Para reactivar, descomentar la línea de abajo.
+      // await ApiService.post("/contacto-enviar/", formData)
+      await new Promise((resolve) => setTimeout(resolve, 600))
 
       setNotificationMessage("¡Tu mensaje ha sido enviado correctamente! Te contactaremos pronto.")
       setShowNotification(true)
